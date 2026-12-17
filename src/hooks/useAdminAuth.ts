@@ -1,150 +1,109 @@
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
+import { b2b, type PanelAccess } from '../lib/b2b';
 import type { User } from '@supabase/supabase-js';
 
+const NO_ACCESS: PanelAccess = { kodevant: false, role: null, companyId: null, companyName: null };
+
 interface AdminAuthState {
-  isAdmin: boolean;
+  isAdmin: boolean;        // administrador de Kodevant
+  access: PanelAccess;     // qué puede ver: todo, o solo su empresa
+  canEnter: boolean;       // administrador o persona con rol en una empresa
   user: User | null;
   loading: boolean;
   error: string | null;
 }
 
+async function readAccess(userId: string): Promise<PanelAccess> {
+  // 1) ¿es administrador de Kodevant?  2) ¿tiene rol en una empresa?
+  const [{ data: profile, error: profileError }, accessResult] = await Promise.all([
+    supabase.from('profiles').select('is_admin').eq('id', userId).single(),
+    b2b.access().catch(() => NO_ACCESS),
+  ]);
+  if (profileError) throw profileError;
+  const access = accessResult;
+  if (profile?.is_admin === true) {
+    return { ...access, kodevant: true, role: 'kodevant' };
+  }
+  return access;
+}
+
 export function useAdminAuth() {
   const [state, setState] = useState<AdminAuthState>({
     isAdmin: false,
+    access: NO_ACCESS,
+    canEnter: false,
     user: null,
     loading: true,
     error: null,
   });
 
-  // Check current session and admin status
+  const check = useCallback(async () => {
+    const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+    if (sessionError) throw sessionError;
+    if (!session?.user) {
+      setState({ isAdmin: false, access: NO_ACCESS, canEnter: false, user: null, loading: false, error: null });
+      return;
+    }
+    const access = await readAccess(session.user.id);
+    const isAdmin = access.kodevant;
+    const canEnter = isAdmin || ['hr', 'company_admin', 'psychologist'].includes(access.role ?? '');
+    setState({
+      isAdmin,
+      access,
+      canEnter,
+      user: session.user,
+      loading: false,
+      error: canEnter ? null : 'Tu cuenta no tiene permisos para entrar al panel.',
+    });
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
-
-    async function checkAdmin() {
-      try {
-        // Get the current session
-        const { data: { session }, error: sessionError } = await supabase.auth.getSession();
-
-        if (sessionError) throw sessionError;
-
-        if (!session?.user) {
-          if (!cancelled) {
-            setState({ isAdmin: false, user: null, loading: false, error: null });
-          }
-          return;
-        }
-
-        // Check if this user has is_admin = true in profiles
-        const { data: profile, error: profileError } = await supabase
-          .from('profiles')
-          .select('is_admin')
-          .eq('id', session.user.id)
-          .single();
-
-        if (profileError) throw profileError;
-
-        if (!cancelled) {
-          setState({
-            isAdmin: profile?.is_admin === true,
-            user: session.user,
-            loading: false,
-            error: profile?.is_admin !== true
-              ? 'Tu cuenta no tiene permisos de administrador.'
-              : null,
-          });
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setState({
-            isAdmin: false,
-            user: null,
-            loading: false,
-            error: err instanceof Error ? err.message : 'Error al verificar permisos.',
-          });
-        }
-      }
-    }
-
-    checkAdmin();
-
-    // Listen for auth state changes (login, logout, token refresh)
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (!session?.user) {
-        setState({ isAdmin: false, user: null, loading: false, error: null });
-      } else {
-        // Re-check admin status when auth changes
-        checkAdmin();
+    check().catch((err) => {
+      if (!cancelled) {
+        setState({ isAdmin: false, access: NO_ACCESS, canEnter: false, user: null, loading: false, error: err instanceof Error ? err.message : 'Error al verificar permisos.' });
       }
     });
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') {
+        setState({ isAdmin: false, access: NO_ACCESS, canEnter: false, user: null, loading: false, error: null });
+      } else if (event === 'SIGNED_IN') {
+        check().catch(() => undefined);
+      }
+    });
+    return () => { cancelled = true; subscription.unsubscribe(); };
+  }, [check]);
 
-    return () => {
-      cancelled = true;
-      subscription.unsubscribe();
-    };
-  }, []);
-
-  // Sign in with email and password
   const signIn = useCallback(async (email: string, password: string) => {
     setState((prev) => ({ ...prev, loading: true, error: null }));
-
     try {
-      const { data, error: signInError } = await supabase.auth.signInWithPassword({
-        email,
-        password,
-      });
-
+      const { data, error: signInError } = await supabase.auth.signInWithPassword({ email, password });
       if (signInError) throw signInError;
-
-      if (!data.user) {
-        throw new Error('No se pudo iniciar sesion.');
-      }
-
-      // Verify admin status
-      const { data: profile, error: profileError } = await supabase
-        .from('profiles')
-        .select('is_admin')
-        .eq('id', data.user.id)
-        .single();
-
-      if (profileError) throw profileError;
-
-      if (profile?.is_admin !== true) {
-        // Sign out non-admin users immediately
+      if (!data.user) throw new Error('No se pudo iniciar sesión.');
+      const access = await readAccess(data.user.id);
+      const isAdmin = access.kodevant;
+      const canEnter = isAdmin || ['hr', 'company_admin', 'psychologist'].includes(access.role ?? '');
+      if (!canEnter) {
         await supabase.auth.signOut();
-        setState({
-          isAdmin: false,
-          user: null,
-          loading: false,
-          error: 'Tu cuenta no tiene permisos de administrador.',
-        });
+        setState({ isAdmin: false, access: NO_ACCESS, canEnter: false, user: null, loading: false, error: 'Tu cuenta no tiene permisos para entrar al panel.' });
         return;
       }
-
-      setState({
-        isAdmin: true,
-        user: data.user,
-        loading: false,
-        error: null,
-      });
+      setState({ isAdmin, access, canEnter, user: data.user, loading: false, error: null });
     } catch (err) {
-      setState({
-        isAdmin: false,
-        user: null,
-        loading: false,
-        error: err instanceof Error ? err.message : 'Error al iniciar sesion.',
-      });
+      setState({ isAdmin: false, access: NO_ACCESS, canEnter: false, user: null, loading: false, error: err instanceof Error ? err.message : 'Error al iniciar sesión.' });
     }
   }, []);
 
-  // Sign out
   const signOut = useCallback(async () => {
     await supabase.auth.signOut();
-    setState({ isAdmin: false, user: null, loading: false, error: null });
+    setState({ isAdmin: false, access: NO_ACCESS, canEnter: false, user: null, loading: false, error: null });
   }, []);
 
   return {
     isAdmin: state.isAdmin,
+    access: state.access,
+    canEnter: state.canEnter,
     user: state.user,
     loading: state.loading,
     error: state.error,

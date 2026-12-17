@@ -18,10 +18,15 @@ import {
   BookOpen,
   Bell,
   Megaphone,
+  Building2,
+  HeartPulse,
+  CalendarDays,
 } from 'lucide-react';
+import type { PanelAccess } from '../lib/b2b';
 
-const navItems = [
+const kodevantItems = [
   { to: '/', icon: LayoutDashboard, label: 'Dashboard' },
+  { to: '/empresas', icon: Building2, label: 'Empresas' },
   { to: '/approvals', icon: UserCheck, label: 'Aprobar cuentas' },
   { to: '/users', icon: Users, label: 'Usuarios' },
   { to: '/analytics', icon: BarChart3, label: 'Analíticas' },
@@ -40,26 +45,44 @@ const navItems = [
   { to: '/settings', icon: Settings, label: 'Configuración' },
 ];
 
-interface SidebarProps {
-  onSignOut?: () => void;
+function companyItems(access: PanelAccess) {
+  const items = [{ to: '/hr', icon: HeartPulse, label: 'Cómo está el equipo' }];
+  if (access.role === 'company_admin') {
+    items.push({ to: '/equipo', icon: Users, label: 'Equipo e invitaciones' });
+  }
+  if (access.role === 'psychologist') {
+    items.push({ to: '/psicologo', icon: CalendarDays, label: 'Turnos' });
+  }
+  return items;
 }
 
-export function Sidebar({ onSignOut }: SidebarProps) {
+interface SidebarProps {
+  onSignOut?: () => void;
+  access: PanelAccess;
+}
+
+export function Sidebar({ onSignOut, access }: SidebarProps) {
+  const items = access.kodevant ? kodevantItems : companyItems(access);
   return (
     <aside className="w-64 bg-sidebar text-white min-h-screen flex flex-col">
-      {/* Logo */}
       <div className="p-6 border-b border-white/10">
         <img src="/logo.svg" alt="B2Better" className="h-7 opacity-90" />
-        <p className="text-xs text-white/40 mt-2 tracking-wide">Admin Dashboard</p>
+        <p className="text-xs text-white/40 mt-2 tracking-wide">
+          {access.kodevant ? 'Admin Dashboard' : 'Programa de empresas'}
+        </p>
+        {!access.kodevant && access.companyName && (
+          <p className="text-xs text-white/70 mt-1 font-medium truncate" title={access.companyName}>
+            {access.companyName}
+          </p>
+        )}
       </div>
 
-      {/* Navigation */}
-      <nav className="flex-1 p-4 space-y-1">
-        {navItems.map(({ to, icon: Icon, label }) => (
+      <nav className="flex-1 p-4 space-y-1 overflow-y-auto">
+        {items.map(({ to, icon: Icon, label }) => (
           <NavLink
             key={to}
             to={to}
-            end={to === '/'}
+            end={to === '/' || to === '/hr'}
             className={({ isActive }) =>
               `flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-colors ${
                 isActive
@@ -74,8 +97,12 @@ export function Sidebar({ onSignOut }: SidebarProps) {
         ))}
       </nav>
 
-      {/* Footer */}
       <div className="p-4 border-t border-white/10">
+        {!access.kodevant && (
+          <p className="text-[11px] leading-snug text-white/35 mb-3">
+            Nunca ves nombres ni datos individuales de salud: solo promedios de grupos de 5 o más.
+          </p>
+        )}
         {onSignOut && (
           <button
             onClick={onSignOut}
@@ -85,7 +112,7 @@ export function Sidebar({ onSignOut }: SidebarProps) {
             Cerrar sesión
           </button>
         )}
-        <p className="text-xs text-white/30 text-center mt-3">B2Better Admin v1.0</p>
+        <p className="text-xs text-white/30 text-center mt-3">B2Better Admin v1.1</p>
       </div>
     </aside>
   );
